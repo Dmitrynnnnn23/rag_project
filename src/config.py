@@ -13,6 +13,14 @@ DATA_DIR = ROOT_DIR / "data"
 ARTIFACTS_DIR = DATA_DIR / "artifacts"
 MODELS_DIR = DATA_DIR / "models"
 
+ARTIFACTS_URL = os.environ.get("ARTIFACTS_URL", "").strip()
+ARTIFACTS_ARCHIVE = DATA_DIR / "pubmed_artifacts.zip"
+
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
+LLM_API_BASE = os.environ.get("LLM_API_BASE", "https://api.openai.com/v1").strip().rstrip("/")
+LLM_API_MODEL = os.environ.get("LLM_API_MODEL", "gpt-4o-mini").strip()
+ENABLE_CPU_LLM = os.environ.get("ENABLE_CPU_LLM", "0") == "1"
+
 DATASET_REPO = "awinml/pubmed_case_reports"
 DATASET_FILE = "data/train-00000-of-00001.parquet"
 DATASET_REVISION = "4f89ea33655cd67bba46222e3765acc108a7d783"

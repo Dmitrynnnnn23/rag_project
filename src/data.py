@@ -6,8 +6,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
-from huggingface_hub import hf_hub_download
 
 from src.config import (
     CORPUS_SHA256,
@@ -36,6 +34,9 @@ def table_hash(df: pd.DataFrame) -> str:
 
 
 def build_corpus(data_dir: Path = DATA_DIR) -> pd.DataFrame:
+    import pyarrow.parquet as pq
+    from huggingface_hub import hf_hub_download
+
     data_dir.mkdir(parents=True, exist_ok=True)
     corpus_file = data_dir / "documents.parquet"
     if corpus_file.exists():
@@ -159,3 +160,84 @@ def make_chunks(corpus: pd.DataFrame, tokenizer, size: int = 256, overlap: int =
     assert chunks["n_tokens"].between(1, size).all()
     assert chunks["doc_id"].nunique() == len(corpus)
     return chunks
+
+
+REQUIRED_ARTIFACTS = {
+    "documents.parquet": lambda d, a: d / "documents.parquet",
+    "chunks.parquet": lambda d, a: a / "chunks.parquet",
+    "bm25.pkl": lambda d, a: a / "bm25.pkl",
+    "ivf_int8.npz": lambda d, a: a / "ivf_int8.npz",
+}
+
+
+def artifacts_ready(data_dir: Path = DATA_DIR, artifacts_dir: Path | None = None) -> bool:
+    artifacts_dir = artifacts_dir or (data_dir / "artifacts")
+    return all(target(data_dir, artifacts_dir).is_file() for target in REQUIRED_ARTIFACTS.values())
+
+
+def pack_artifacts(
+    archive_path: Path,
+    data_dir: Path = DATA_DIR,
+    artifacts_dir: Path | None = None,
+) -> Path:
+    import zipfile
+
+    artifacts_dir = artifacts_dir or (data_dir / "artifacts")
+    if not artifacts_ready(data_dir, artifacts_dir):
+        raise FileNotFoundError("Сначала соберите артефакты через python -m scripts.build_index.")
+
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = archive_path.with_suffix(".tmp.zip")
+    with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(data_dir / "documents.parquet", arcname="documents.parquet")
+        zf.write(artifacts_dir / "chunks.parquet", arcname="artifacts/chunks.parquet")
+        zf.write(artifacts_dir / "bm25.pkl", arcname="artifacts/bm25.pkl")
+        zf.write(artifacts_dir / "ivf_int8.npz", arcname="artifacts/ivf_int8.npz")
+    tmp_path.replace(archive_path)
+    return archive_path
+
+
+def ensure_artifacts(
+    artifacts_url: str,
+    data_dir: Path = DATA_DIR,
+    artifacts_dir: Path | None = None,
+) -> None:
+    import shutil
+    import urllib.request
+    import zipfile
+
+    artifacts_dir = artifacts_dir or (data_dir / "artifacts")
+    if artifacts_ready(data_dir, artifacts_dir):
+        return
+
+    if not artifacts_url:
+        raise FileNotFoundError(
+            "Индексы не найдены в data/. Запустите `python -m scripts.build_index` локально "
+            "или задайте переменную/секрет `ARTIFACTS_URL` со ссылкой на pubmed_artifacts.zip (например, из GitHub Releases)."
+        )
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = data_dir / "pubmed_artifacts.zip"
+    tmp_zip = data_dir / "pubmed_artifacts.tmp.zip"
+
+    req = urllib.request.Request(artifacts_url, headers={"User-Agent": "pubmed-case-search/1.0"})
+    with urllib.request.urlopen(req, timeout=300) as resp, tmp_zip.open("wb") as out:
+        shutil.copyfileobj(resp, out, length=1024 * 1024)
+    tmp_zip.replace(zip_path)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            if member.is_dir():
+                continue
+            fname = Path(member.filename).name
+            if fname in REQUIRED_ARTIFACTS:
+                dest = REQUIRED_ARTIFACTS[fname](data_dir, artifacts_dir)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member) as src, dest.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+
+    zip_path.unlink(missing_ok=True)
+    if not artifacts_ready(data_dir, artifacts_dir):
+        missing = [k for k, fn in REQUIRED_ARTIFACTS.items() if not fn(data_dir, artifacts_dir).is_file()]
+        raise FileNotFoundError(f"В архиве не хватает файлов: {missing}")

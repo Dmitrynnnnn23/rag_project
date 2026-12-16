@@ -1,11 +1,20 @@
 import hashlib
+import json
 import re
+import urllib.request
 
 import pandas as pd
 import torch
-from transformers import AutoTokenizer, Qwen3_5ForCausalLM
 
-from src.config import LLM_MODEL_ID, LLM_REVISION, SEED
+from src.config import (
+    ENABLE_CPU_LLM,
+    LLM_API_BASE,
+    LLM_API_KEY,
+    LLM_API_MODEL,
+    LLM_MODEL_ID,
+    LLM_REVISION,
+    SEED,
+)
 
 BASE_PROMPT = (
     "Answer the question in English in at most 120 words. Describe published case observations only.\n"
@@ -20,14 +29,33 @@ RAG_PROMPT = (
 
 
 class QwenGenerator:
-    def __init__(self, device: str):
+    def __init__(
+        self,
+        device: str,
+        api_key: str = LLM_API_KEY,
+        api_base: str = LLM_API_BASE,
+        api_model: str = LLM_API_MODEL,
+    ):
         self.device = device
+        self.api_key = api_key
+        self.api_base = api_base.rstrip("/")
+        self.api_model = api_model
         self.model = None
         self.tokenizer = None
+
+    @property
+    def mode(self) -> str:
+        if self.api_key:
+            return "api"
+        if self.device.startswith("cuda") or ENABLE_CPU_LLM:
+            return "local"
+        return "disabled"
 
     def _load(self):
         if self.model is not None:
             return
+        from transformers import AutoTokenizer, Qwen3_5ForCausalLM
+
         self.tokenizer = AutoTokenizer.from_pretrained(LLM_MODEL_ID, revision=LLM_REVISION)
         dtype = torch.float16 if self.device.startswith("cuda") else torch.float32
         self.model = Qwen3_5ForCausalLM.from_pretrained(
@@ -44,7 +72,40 @@ class QwenGenerator:
             return ""
         return text
 
+    def _generate_api(self, prompt: str, n: int = 1, max_new_tokens: int = 400) -> list[str]:
+        results = []
+        url = f"{self.api_base}/chat/completions"
+        for _ in range(n):
+            payload = {
+                "model": self.api_model,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": max_new_tokens,
+                "temperature": 0.8 if n > 1 else 0.0,
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            text = body["choices"][0]["message"]["content"]
+            results.append(self._clean(text))
+        return results
+
     def generate(self, prompt: str, n: int = 1, max_new_tokens: int = 1024) -> list[str]:
+        if self.mode == "disabled":
+            raise RuntimeError(
+                "Локальная Qwen3.5-4B требует GPU. Для генерации на CPU задайте секрет LLM_API_KEY "
+                "(OpenAI-совместимый API) или запустите сервис на GPU."
+            )
+        if self.mode == "api":
+            return self._generate_api(prompt, n=n, max_new_tokens=min(max_new_tokens, 512))
+
         self._load()
         key = hashlib.sha256(prompt.encode()).hexdigest()
         inputs = self.tokenizer(prompt, return_tensors="pt", return_token_type_ids=False).to(self.model.device)

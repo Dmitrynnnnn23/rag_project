@@ -8,16 +8,21 @@ from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 from src.config import (
     ARTIFACTS_DIR,
+    ARTIFACTS_URL,
     BM25_WEIGHT,
     CONTEXT_K,
     DATA_DIR,
     DENSE_WEIGHT,
     DEVICE,
+    LLM_API_BASE,
+    LLM_API_KEY,
+    LLM_API_MODEL,
     N_PROBE,
     RERANKER_MODEL_ID,
     RERANKER_REVISION,
     RETRIEVE_DEPTH,
 )
+from src.data import ensure_artifacts
 from src.index import bm25_search, encode_texts, load_dense_encoder, tokenize_bm25
 from src.llm import QwenGenerator
 
@@ -28,10 +33,27 @@ def _minmax(x: np.ndarray) -> np.ndarray:
 
 
 class PubMedSearchEngine:
-    def __init__(self, data_dir: Path = DATA_DIR, artifacts_dir: Path = ARTIFACTS_DIR, device: str = DEVICE):
+    def __init__(
+        self,
+        data_dir: Path = DATA_DIR,
+        artifacts_dir: Path = ARTIFACTS_DIR,
+        device: str = DEVICE,
+        artifacts_url: str = ARTIFACTS_URL,
+        llm_api_key: str = LLM_API_KEY,
+        llm_api_base: str = LLM_API_BASE,
+        llm_api_model: str = LLM_API_MODEL,
+    ):
         self.device = device
-        self.articles = pd.read_parquet(data_dir / "documents.parquet").set_index("doc_id")
-        self.chunks = pd.read_parquet(artifacts_dir / "chunks.parquet")
+        ensure_artifacts(artifacts_url, data_dir=data_dir, artifacts_dir=artifacts_dir)
+
+        self.articles = pd.read_parquet(
+            data_dir / "documents.parquet",
+            columns=["doc_id", "title", "pmcid", "journal", "publication_date"],
+        ).set_index("doc_id")
+        self.chunks = pd.read_parquet(
+            artifacts_dir / "chunks.parquet",
+            columns=["doc_id", "chunk_num", "text"],
+        )
         self.texts = self.chunks["text"].tolist()
 
         self.docs, self.doc_index = np.unique(self.chunks["doc_id"], return_inverse=True)
@@ -54,7 +76,12 @@ class PubMedSearchEngine:
             .to(device)
             .eval()
         )
-        self.llm = QwenGenerator(device)
+        self.llm = QwenGenerator(
+            device=device,
+            api_key=llm_api_key,
+            api_base=llm_api_base,
+            api_model=llm_api_model,
+        )
 
     def _search_ivf(self, query_emb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         dist = ((query_emb - self.centroids) ** 2).sum(axis=1)
