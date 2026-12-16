@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import urllib.error
 import urllib.request
 
 import pandas as pd
@@ -88,11 +89,17 @@ class QwenGenerator:
                 headers={
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
+                    # Без User-Agent Cloudflare (Groq и др.) отвечает 403, error code 1010
+                    "User-Agent": "pubmed-case-search/1.0",
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:300]
+                raise RuntimeError(f"LLM API {e.code}: {detail}") from e
             text = body["choices"][0]["message"]["content"]
             results.append(self._clean(text))
         return results
