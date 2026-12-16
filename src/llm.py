@@ -83,6 +83,10 @@ class QwenGenerator:
                 "max_tokens": max_new_tokens,
                 "temperature": 0.8 if n > 1 else 0.0,
             }
+            # gpt-oss — рассуждающая модель: рассуждение тратит max_tokens, из-за чего
+            # content часто приходит пустым. Снижаем глубину рассуждения.
+            if self.api_model.startswith("openai/gpt-oss"):
+                payload["reasoning_effort"] = "low"
             req = urllib.request.Request(
                 url,
                 data=json.dumps(payload).encode("utf-8"),
@@ -111,7 +115,7 @@ class QwenGenerator:
                 "(OpenAI-совместимый API) или запустите сервис на GPU."
             )
         if self.mode == "api":
-            return self._generate_api(prompt, n=n, max_new_tokens=min(max_new_tokens, 512))
+            return self._generate_api(prompt, n=n, max_new_tokens=min(max_new_tokens, 2048))
 
         self._load()
         key = hashlib.sha256(prompt.encode()).hexdigest()
@@ -138,7 +142,7 @@ class QwenGenerator:
             "Write a short hypothetical PubMed case report for retrieval. "
             f"Preserve all constraints. Return only the passage. Question: {query}\nHypothetical document:"
         )
-        return [t for t in self.generate(prompt, n=3, max_new_tokens=320) if t]
+        return [t for t in self.generate(prompt, n=3, max_new_tokens=1024 if self.mode == "api" else 320) if t]
 
     def answer_with_citations(self, query: str, hits: pd.DataFrame) -> str:
         context = "\n\n".join(f"[{r.pmcid}] {r.title}\n{r.text}" for r in hits.itertuples())
